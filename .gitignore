@@ -1,0 +1,13 @@
+# build output and environments
+release/
+build/
+dist/
+.venv_build/
+*.spec
+__pycache__/
+*.pyc
+
+# themes and converted wallpapers are never part of the repository
+*.p3t
+*.pkg
+*.gtf
