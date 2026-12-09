@@ -6,7 +6,6 @@ scene.json, meshes.bin, PNG textures, preview.jpg and project.json.
 """
 import argparse
 import base64
-import io
 import json
 import os
 import shutil
@@ -15,7 +14,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ps3theme.cxml import Container, raf_from_anim_blob
-from ps3theme.images import gtf_levels, gim_to_image
+from ps3theme.images import gtf_levels, gim_to_image, jpeg_levels, JpegError, RejectedTexture, TEXTURE_POOL
 from ps3theme.edge import read_edge
 from ps3theme.anim import Animation, Skeleton, read_invbind
 from ps3theme.vsmx import read_vsmx, disassemble
@@ -136,11 +135,22 @@ def build(p3t_path, out_dir, title=None, dev_flash=None, log=print):
         out["actors"].append(d)
 
     log(tr("log_textures"))
+    tex_bytes = 0
     for t in raf.root.find_all("texture"):
         tid = t.get("id")
         data = files[t.get("fileref")]
-        # ext 1 = GTF (RSX texture with its own mip levels); ext 0 = compressed image the firmware decodes on load
-        levels = gtf_levels(data) if t.get("ext", 1) == 1 else [Image.open(io.BytesIO(data)).convert("RGBA")]
+        # ext 1 = GTF (RSX texture with its own mip levels); ext 0 = JPEG the firmware decodes on load
+        try:
+            if t.get("ext", 1) == 1:
+                levels = gtf_levels(data)
+                tex_bytes += struct.unpack(">I", data[20:24])[0]
+            else:
+                levels, size = jpeg_levels(data)
+                tex_bytes += size
+        except RejectedTexture as e:
+            raise ConvertError(tr("err_tex_format", tex=tid, fmt=e))
+        except JpegError:
+            raise ConvertError(tr("err_tex_jpeg", tex=tid))
         stem = "textures/%s" % os.path.splitext(t.get("fileref"))[0]
         names = []
         for lv, img in enumerate(levels):
@@ -153,6 +163,9 @@ def build(p3t_path, out_dir, title=None, dev_flash=None, log=print):
         a["width"], a["height"] = levels[0].size
         out["textures"][tid] = a
 
+    # the firmware gives a theme's textures a 15 MiB pool; a theme needing more fails to load on the console
+    if tex_bytes > TEXTURE_POOL:
+        raise ConvertError(tr("err_tex_memory", mb="%.1f" % (tex_bytes / 1048576.0)))
     out["textures"].update(default_textures(out_dir))
     log(tr("log_shaders"))
     out["shaders"] = firmware_shaders(dev_flash)

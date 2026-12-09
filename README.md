@@ -74,7 +74,7 @@ Requirements: Python 3 with Pillow.
 | Step | Module |
 |---|---|
 | P3TF/RAFO container and scene tree (CXML) | `ps3theme/cxml.py` |
-| GTF textures (DXT1/3/5, ARGB8, swizzled and linear) and GIM images | `ps3theme/images.py` |
+| GTF textures (DXT1/3/5, ARGB8, B8, swizzled and linear), the firmware's JPEG decoder, GIM images | `ps3theme/images.py` |
 | PLAYSTATION Edge geometry (compressed indices, vertex streams, skinning) | `ps3theme/edge.py` |
 | ES01 skeletons and Edge EA03 animation | `ps3theme/anim.py` |
 | VSMX script (parser and disassembler) | `ps3theme/vsmx.py` |
@@ -105,12 +105,20 @@ from RPCS3 with real and purpose-built test themes running in the XMB:
   `alpha_add` (ONE/ONE blending), `depth_0` (no depth test or write), `depth_1` (default). Defaults: depth test LEQUAL
   with writes, alpha test GREATER 0, blending SRC_ALPHA/ONE_MINUS_SRC_ALPHA. `edge_lit` is read by the firmware but
   never used when drawing. Back faces are culled (front = CCW).
-- **Draw order.** File order, unless actors set `zsort`: `back_to_front` / `front_to_back` sort by depth along the
-  camera direction, keeping file order for equal depths.
+- **Draw order.** Actors without `zsort` first, in file order; then `front_to_back` ones (nearest first); then
+  `back_to_front` ones (farthest first). Depth is taken along the camera direction; equal depths keep file order.
 - **Transforms.** Actor matrix = translation · Rz · Ry · Rx · scale (X applied first).
 - **Textures.** The GTF's own mip levels (no generated ones); always WRAP with LINEAR_MIPMAP_NEAREST / LINEAR. The
   theme's `wrap_*` and `*_filter` attributes are ignored by the firmware. Swizzled (Z-order) textures, the pitch of
-  linear ones, the component remap and the 16-bit formats are decoded; `ext 0` textures are compressed images.
+  linear ones and the component remap are decoded. The firmware only accepts B8, A8R8G8B8 and DXT1/3/5 GTF textures;
+  any other format (the 16-bit ones included) stops the theme from loading, so the tool refuses it too.
+- **Texture memory.** The firmware reserves 15 MiB for a theme's textures. A theme that needs more does not load on
+  the console, and the tool says so.
+- **JPEG textures (`ext 0`).** Decoded as the firmware's `cellJpgDec` does it on the PPU, byte for byte: Sony's AltiVec
+  IDCT, chroma replicated (no smoothing) and an AltiVec YCbCr → RGB, alpha 255. Baseline and progressive, any chroma
+  subsampling, greyscale and restart markers were each checked against the firmware. A square power-of-two image gets
+  the firmware's own mip chain (2×2 averages); any other size gets one level. The firmware has no other decoder for
+  these textures, so anything that is not a JPEG is refused.
 - **Script API.** The whole set the firmware gives theme scripts: `Actor` / `Camera` / `Light` setters (with timed
   linear or Bézier interpolation), animation weight/speed/time and `getAnimIndex`, `IntervalTimer`, `OneShotTimer`,
   `Date`, `System`, and the firmware's additions to `Math` (`dot`, `cross`, `normalize`, `lerp`, `len`, `clamp`,
@@ -131,10 +139,9 @@ from RPCS3 with real and purpose-built test themes running in the XMB:
 - Heavy Rain™ Crime Scene dynamic theme (rain, clouds, splashes, police lights, skinned characters, specular map)
 - The Last of Us™ dynamic themes (the house and the city)
 
-Not yet seen in a real theme: `ext 0` textures, 16-bit texture formats and vertex colours (implemented from the firmware
-code and the Edge data), and a scene mixing actors with different `zsort` values (each group is sorted as measured, the
-others keep their place). If a theme doesn't look right, please open an issue with the log from the window (or `--log`)
-and the theme's name.
+The features no real theme uses (JPEG textures, mixed `zsort` groups, rejected formats, the texture memory limit) were
+checked with test themes built for the purpose, captured with the console's firmware running in RPCS3. If a theme doesn't look right,
+please open an issue with the log from the window (or `--log`) and the theme's name.
 
 ## License
 

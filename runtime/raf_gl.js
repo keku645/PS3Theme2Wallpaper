@@ -188,28 +188,25 @@
     return [[inv[0], inv[3], inv[6], 0], [inv[1], inv[4], inv[7], 0], [inv[2], inv[5], inv[8], 0]];
   }
 
-  // Draw order. Measured in RSX captures: with zsort unset/"unspecified" actors are drawn in file order;
-  // "back_to_front" / "front_to_back" sort by depth along the camera direction (farthest / nearest first), and
-  // actors at the same depth keep their file order (a stable sort). Actors without zsort keep their place.
+  // Draw order, measured in RSX captures: first the actors with zsort unset/"unspecified" in file order, then the
+  // "front_to_back" ones nearest first, then the "back_to_front" ones farthest first; depth is measured along the
+  // camera direction and actors at the same depth keep their file order (a stable sort).
   function zsortMode(z) {
     z = String(z || '').toLowerCase();
     return z === 'back_to_front' ? 1 : z === 'front_to_back' ? 2 : 0;
   }
   Renderer.prototype.drawOrder = function (cam) {
-    var acts = this.rt.actors, out = acts.slice(), eye = cam.position, d = cam.direction;
+    var acts = this.rt.actors, eye = cam.position, d = cam.direction;
     var len = Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) || 1;
-    [1, 2].forEach(function (mode) {
-      var slots = [], list = [];
-      acts.forEach(function (a, i) {
-        if (zsortMode(a.def.zsort) !== mode) return;
-        var p = a.state.position;
-        slots.push(i);
-        list.push({ a: a, i: i, z: ((p[0] - eye[0]) * d[0] + (p[1] - eye[1]) * d[1] + (p[2] - eye[2]) * d[2]) / len });
-      });
-      list.sort(function (x, y) { return (mode === 1 ? y.z - x.z : x.z - y.z) || x.i - y.i; });
-      slots.forEach(function (s, k) { out[s] = list[k].a; });
+    var groups = { 0: [], 1: [], 2: [] };
+    acts.forEach(function (a, i) {
+      var p = a.state.position;
+      groups[zsortMode(a.def.zsort)].push(
+        { a: a, i: i, z: ((p[0] - eye[0]) * d[0] + (p[1] - eye[1]) * d[1] + (p[2] - eye[2]) * d[2]) / len });
     });
-    return out;
+    groups[2].sort(function (x, y) { return (x.z - y.z) || x.i - y.i; });   // front_to_back: nearest first
+    groups[1].sort(function (x, y) { return (y.z - x.z) || x.i - y.i; });   // back_to_front: farthest first
+    return groups[0].concat(groups[2], groups[1]).map(function (g) { return g.a; });
   };
 
   Renderer.prototype.draw = function () {

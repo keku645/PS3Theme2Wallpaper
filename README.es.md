@@ -68,7 +68,7 @@ Requisitos: Python 3 con Pillow.
 | Paso | Módulo |
 |---|---|
 | Contenedor P3TF/RAFO, árbol de la escena | `ps3theme/cxml.py` |
-| Texturas GTF (DXT1/3/5, ARGB8) e imágenes GIM | `ps3theme/images.py` |
+| Texturas GTF (DXT1/3/5, ARGB8, B8), el decodificador JPEG del firmware, imágenes GIM | `ps3theme/images.py` |
 | Geometría PLAYSTATION Edge (índices comprimidos, flujos, skinning) | `ps3theme/edge.py` |
 | Esqueletos ES01 y animación Edge EA03 | `ps3theme/anim.py` |
 | Script VSMX | `ps3theme/vsmx.py` |
@@ -106,12 +106,22 @@ con temas de prueba hechos a propósito:
   (por defecto), `alpha_add` (mezcla ONE/ONE), `depth_0` (sin prueba ni escritura de profundidad), `depth_1` (por
   defecto). Por defecto: profundidad LEQUAL con escritura, prueba alfa GREATER 0, mezcla SRC_ALPHA/ONE_MINUS_SRC_ALPHA.
   `edge_lit` lo lee el firmware pero no lo usa al dibujar. Caras traseras fuera (frontal = CCW).
-- **Orden de dibujo.** El del fichero, salvo `zsort`: `back_to_front` / `front_to_back` ordenan por profundidad en la
-  dirección de la cámara, conservando el orden del fichero a igual profundidad.
+- **Orden de dibujo.** Primero los actores sin `zsort`, en el orden del fichero; luego los `front_to_back` (el más
+  cercano primero); luego los `back_to_front` (el más lejano primero). La profundidad se toma en la dirección de la
+  cámara; a igual profundidad se conserva el orden del fichero.
 - **Transformaciones.** Matriz del actor = traslación · Rz · Ry · Rx · escala (primero X).
 - **Texturas.** Los niveles mip del propio GTF (sin generar); siempre WRAP con LINEAR_MIPMAP_NEAREST / LINEAR. El
   firmware ignora los atributos `wrap_*` y `*_filter` del tema. Se decodifican texturas reordenadas (orden Z), el pitch
-  de las lineales, el remap de canales y los formatos de 16 bits; las `ext 0` son imágenes comprimidas.
+  de las lineales y el remap de canales. El firmware solo acepta texturas GTF B8, A8R8G8B8 y DXT1/3/5; cualquier otro
+  formato (los de 16 bits incluidos) impide que el tema cargue, así que la herramienta también lo rechaza.
+- **Memoria de texturas.** El firmware reserva 15 MiB para las texturas de un tema. Si necesita más, el tema no carga en
+  la consola, y la herramienta lo avisa.
+- **Texturas JPEG (`ext 0`).** Se decodifican como lo hace el `cellJpgDec` del firmware en el PPU, byte a byte: la IDCT
+  AltiVec de Sony, croma replicada (sin suavizar) y una conversión YCbCr → RGB AltiVec, alfa 255. Baseline y
+  progresivo, cualquier submuestreo de croma, escala de grises y marcadores de reinicio, comprobados uno a uno contra
+  el firmware. Una imagen cuadrada de lado potencia de 2 recibe la cadena de mips del propio firmware (medias de 2×2);
+  cualquier otro tamaño, un solo nivel. El firmware no tiene otro decodificador para estas texturas, así que lo que no
+  sea JPEG se rechaza.
 - **API de script.** Todo lo que el firmware ofrece a los scripts de los temas: los `set…` de `Actor` / `Camera` /
   `Light` (con interpolación temporizada lineal o Bézier), peso/velocidad/tiempo de animación y `getAnimIndex`,
   `IntervalTimer`, `OneShotTimer`, `Date`, `System` y lo que el firmware añade a `Math` (`dot`, `cross`, `normalize`,
@@ -119,9 +129,8 @@ con temas de prueba hechos a propósito:
 - **Vértices.** Cada atributo Edge dice a qué entrada RSX va; `vert0` lee posición (0), normal (2), color (3), UV (8)
   y tangente (14). Sin color, vale (1, 1, 1, 1).
 
-Aún no vistos en un tema real: texturas `ext 0`, formatos de 16 bits y color de vértice (hechos a partir del código del
-firmware y de los datos Edge), y una escena que mezcle actores con distintos `zsort` (cada grupo se ordena como se midió
-y el resto conserva su puesto).
+Lo que ningún tema real usa (texturas JPEG, grupos de `zsort` mezclados, formatos rechazados, el límite de memoria de
+texturas) se comprobó con temas de prueba hechos a propósito, capturados con el firmware de la consola en RPCS3.
 
 ## Licencia
 
