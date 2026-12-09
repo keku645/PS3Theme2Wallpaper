@@ -85,17 +85,38 @@ Requirements: Python 3 with Pillow.
 ### Shaders and lighting come from the firmware
 
 The tool reads `vsh/resource/qgl/raf.qrc` from the firmware's `dev_flash`, extracts the RAF engine's fragment programs
-(`_gen_ubber1_XXXX.fpo`), and `ps3theme/rsxfp.py` translates their RSX microcode to GLSL instruction by instruction.
-The vertex program is a port of `vert0.vpo`.
+(the 16 `_gen_ubber1_XXXX.fpo` variants and `sce01.fpo`), and `ps3theme/rsxfp.py` translates their RSX microcode to GLSL
+instruction by instruction. The vertex program is a port of `vert0.vpo`.
 
-Nothing in the lighting was tuned by eye. These values were measured in an RSX capture from RPCS3 with a real theme
-running in the XMB:
-- `_Material` = tint (the actor's colour) plus fixed columns (1, 0.7, 40, 0) / (0, 6, 0, 0) / (0.12, 3, 0, 0).
-- `_LightingMisc` = ambient (sum of type-2 lights), the main light's colour *unscaled*, brightness 1.
-- `_SpotLight` = position, attenuation, position + direction, white specular.
-- `_UVTransform` = (offset.xy, scale.xy), applied as `uv * scale + offset`.
-- Default textures: a 64×16 `DiffuseWarp` ramp = floor(x·255/63), and a 32×32 white specular map.
-- Blending SRC_ALPHA / ONE_MINUS_SRC_ALPHA; `depth_0` = no depth test or write; back faces culled (front = CCW).
+Nothing was tuned by eye. Everything below was read from the firmware's RAF engine code or measured in RSX captures
+from RPCS3 with real and purpose-built test themes running in the XMB:
+
+- **Lighting uniforms.** `_Material` = tint (the actor's colour) plus fixed columns (1, 0.7, 40, 0) / (0, 6, 0, 0) /
+  (0.12, 3, 0, 0). `_LightingMisc` = ambient (sum of type-2 lights), the main light's colour *unscaled*, brightness 1.
+  `_SpotLight` = position, attenuation, position + direction, white specular. `_UVTransform` = (offset.xy, scale.xy),
+  applied as `uv * scale + offset`.
+- **Texture types.** A texture's `type` is the slot it fills: 0 ColorMap, 1 NormalMap, 2 SpecularMap, 3 a second
+  NormalMap (replaces type 1), 4 ReflectionMap, 5 DiffuseWarp. A material uses at most 4 textures. Empty slots get the
+  firmware's defaults: a 32×32 white texture (colour and specular) and a 64×16 ramp = floor(x·255/63) (DiffuseWarp).
+- **Program choice.** An effect named `pure_texture` uses variant `0000`, one named `sce01` uses `sce01.fpo`; any other
+  (`basic_lighting`) picks the variant from the filled slots: +1 NormalMap, type 3 → 3, +4 ReflectionMap, +8 lighting
+  (always on). The variant name is its bits 1, 2, 4, 8 as `1`/`0`.
+- **Effect state.** The name is searched (lower case) for: `alpha_0` (no blending, no alpha test), `alpha_1` (default),
+  `alpha_add` (ONE/ONE blending), `depth_0` (no depth test or write), `depth_1` (default). Defaults: depth test LEQUAL
+  with writes, alpha test GREATER 0, blending SRC_ALPHA/ONE_MINUS_SRC_ALPHA. `edge_lit` is read by the firmware but
+  never used when drawing. Back faces are culled (front = CCW).
+- **Draw order.** File order, unless actors set `zsort`: `back_to_front` / `front_to_back` sort by depth along the
+  camera direction, keeping file order for equal depths.
+- **Transforms.** Actor matrix = translation · Rz · Ry · Rx · scale (X applied first).
+- **Textures.** The GTF's own mip levels (no generated ones); always WRAP with LINEAR_MIPMAP_NEAREST / LINEAR. The
+  theme's `wrap_*` and `*_filter` attributes are ignored by the firmware. Swizzled (Z-order) textures, the pitch of
+  linear ones, the component remap and the 16-bit formats are decoded; `ext 0` textures are compressed images.
+- **Script API.** The whole set the firmware gives theme scripts: `Actor` / `Camera` / `Light` setters (with timed
+  linear or Bézier interpolation), animation weight/speed/time and `getAnimIndex`, `IntervalTimer`, `OneShotTimer`,
+  `Date`, `System`, and the firmware's additions to `Math` (`dot`, `cross`, `normalize`, `lerp`, `len`, `clamp`,
+  `rand01`, `rand11`) with its float32 vector rules.
+- **Vertex data.** Each Edge attribute carries the RSX input it feeds; `vert0` reads position (0), normal (2), colour (3),
+  UV (8) and tangent (14). A missing colour reads as (1, 1, 1, 1).
 
 ## Format sources
 
@@ -107,19 +128,13 @@ running in the XMB:
 ## Tested with
 
 - Heavy Rain™ Dynamic Theme (Alley)
-- Heavy Rain™ Crime Scene dynamic theme (rain, clouds, splashes, police lights, skinned characters)
+- Heavy Rain™ Crime Scene dynamic theme (rain, clouds, splashes, police lights, skinned characters, specular map)
+- The Last of Us™ dynamic themes (the house and the city)
 
-Other themes should work as long as they only use features listed above. If one doesn't, please open an issue with the
-log from the window (or `--log`) and the theme's name.
-
-## Not yet verified against the console
-
-- Texture types other than 0 (colour) and 1 (object-space normals). The firmware has slots for tangent-space normals,
-  specular, reflection and a custom ramp, but the type→slot mapping still needs a capture. Type 2 appears in Crime Scene
-  (probably specular); for now it falls back to the default white specular and the log shows a warning.
-- Effects not used by Heavy Rain (`edge_lit`, `alpha_add`, `alpha_0`): blend state and edge values.
-- Actor rotation order (X→Y→Z assumed) and vertex colour (Edge semantic 9).
-- Swizzled (non-linear) uncompressed RSX textures: implemented, not yet tested with a real theme.
+Not yet seen in a real theme: `ext 0` textures, 16-bit texture formats and vertex colours (implemented from the firmware
+code and the Edge data), and a scene mixing actors with different `zsort` values (each group is sorted as measured, the
+others keep their place). If a theme doesn't look right, please open an issue with the log from the window (or `--log`)
+and the theme's name.
 
 ## License
 

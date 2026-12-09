@@ -68,7 +68,8 @@ def parse_stream_desc(data, off):
     attrs = []
     for i in range(count):
         v = data[off + 8 + 8 * i:off + 16 + 8 * i]
-        a = dict(offset=v[0], fmt=v[1], comps=v[2], semantic=v[3], size=v[4], fixed_block=v[6], fixed_bits=())
+        # v[5] = vertexProgramSlotIndex: the RSX vertex program input the attribute is fed to
+        a = dict(offset=v[0], fmt=v[1], comps=v[2], semantic=v[3], size=v[4], slot=v[5], fixed_block=v[6], fixed_bits=())
         if a["fmt"] == FMT_FIXED:
             fo = off + 8 + v[6]
             a["fixed_bits"] = tuple(data[fo:fo + 8])
@@ -160,6 +161,7 @@ def read_edge(data):
         fixed_ptrs = (u32(0x60), u32(0x64))
         d_prim, d_sec, d_rsx = parse_stream_desc(data, u32(0x68)), parse_stream_desc(data, u32(0x6C)), \
             parse_stream_desc(data, u32(0x74))
+        d_out = parse_stream_desc(data, u32(0x70))   # what the SPU writes for the RSX (after skinning)
         V = g.vertex_count
         attrs = {}
 
@@ -182,6 +184,12 @@ def read_edge(data):
             for k, v in _decode_stream(data[rsx_ptr:rsx_ptr + rsx_size], V, d_rsx).items():
                 attrs.setdefault(k, v)
         g.attrs = attrs
+        # semantic -> RSX input slot; the SPU output and RSX-only descriptions are the ones the RSX reads
+        slot_of = {SEM_POSITION: 0} if not d_prim else {}
+        for d in (d_prim, d_sec, d_out, d_rsx):
+            for a in (d["attrs"] if d else ()):
+                slot_of[a["semantic"]] = a["slot"]
+        g.slots = {slot_of[sem]: vals for sem, vals in attrs.items() if sem in slot_of}
         # skinning: 8 bytes/vertex = 4 × (u8 weight, u8 local index)
         g.joints, g.weights = None, None
         if g.skin_flavor:

@@ -36,7 +36,11 @@
   loadData().then(function (res) {
     var scene = res[0], bin = res[1];
     var ids = Object.keys(scene.textures);
-    return Promise.all(ids.map(function (id) { return loadImage(scene.textures[id].file); })).then(function (imgs) {
+    // every texture is a list of images: its mip levels, level 0 first
+    return Promise.all(ids.map(function (id) {
+      var t = scene.textures[id];
+      return Promise.all((t.mips || [t.file]).map(loadImage));
+    })).then(function (imgs) {
       var images = {}; ids.forEach(function (id, i) { images[id] = imgs[i]; });
       var rt = new RAF.Runtime(scene, { log: function (m) { console.log('[script]', m); } });
       if (!params.has('noscript')) rt.start();

@@ -87,23 +87,41 @@ Requisitos: Python 3 con Pillow.
 
 Requiere la carpeta `dev_flash` de un firmware de PS3 instalado (se busca sola en las ubicaciones habituales de RPCS3,
 o `--firmware <ruta>`). De `vsh/resource/qgl/raf.qrc` se extraen los
-programas de fragmentos del motor RAF (`_gen_ubber1_XXXX.fpo`) y `ps3theme/rsxfp.py` traduce su microcódigo RSX
-a GLSL instrucción a instrucción. El programa de vértices es una réplica de `vert0.vpo`.
+programas de fragmentos del motor RAF (las 16 variantes `_gen_ubber1_XXXX.fpo` y `sce01.fpo`) y `ps3theme/rsxfp.py`
+traduce su microcódigo RSX a GLSL instrucción a instrucción. El programa de vértices es una réplica de `vert0.vpo`.
 
-Medido en una captura RSX de RPCS3 con el tema real en el XMB:
-- `_Material` = tinte (color del actor) + columnas fijas (1, 0.7, 40, 0) / (0, 6, 0, 0) / (0.12, 3, 0, 0).
-- `_LightingMisc` = ambiente (suma de luces tipo 2), color de la luz principal SIN escalar, brillo 1.
-- `_SpotLight` = posición, atenuación, posición+dirección, especular blanco.
-- Texturas por defecto: rampa `DiffuseWarp` 64×16 = floor(x·255/63) y especular 32×32 blanco.
-- Mezcla SRC_ALPHA/ONE_MINUS_SRC_ALPHA; `depth_0` = sin prueba ni escritura de profundidad; caras traseras fuera.
+Nada está ajustado a ojo: todo sale del código del motor RAF del firmware o de capturas RSX de RPCS3 con temas reales y
+con temas de prueba hechos a propósito:
 
-## Pendiente de verificar contra la consola
+- **Uniformes de luz.** `_Material` = tinte (color del actor) + columnas fijas (1, 0.7, 40, 0) / (0, 6, 0, 0) /
+  (0.12, 3, 0, 0). `_LightingMisc` = ambiente (suma de luces tipo 2), color de la luz principal SIN escalar, brillo 1.
+  `_SpotLight` = posición, atenuación, posición+dirección, especular blanco. `_UVTransform` = (offset.xy, scale.xy).
+- **Tipos de textura.** El `type` de una textura es su ranura: 0 ColorMap, 1 NormalMap, 2 SpecularMap, 3 segundo
+  NormalMap (sustituye al tipo 1), 4 ReflectionMap, 5 DiffuseWarp. Máximo 4 texturas por material. Las ranuras vacías
+  usan las del firmware: blanca 32×32 (color y especular) y rampa 64×16 = floor(x·255/63) (DiffuseWarp).
+- **Programa.** Un efecto `pure_texture` usa la variante `0000`; uno `sce01`, `sce01.fpo`; cualquier otro
+  (`basic_lighting`) elige la variante por las ranuras llenas: +1 NormalMap, tipo 3 → 3, +4 ReflectionMap, +8 luz
+  (siempre). El nombre de la variante son sus bits 1, 2, 4, 8 como `1`/`0`.
+- **Estado del efecto.** Se buscan en el nombre (en minúsculas): `alpha_0` (sin mezcla ni prueba alfa), `alpha_1`
+  (por defecto), `alpha_add` (mezcla ONE/ONE), `depth_0` (sin prueba ni escritura de profundidad), `depth_1` (por
+  defecto). Por defecto: profundidad LEQUAL con escritura, prueba alfa GREATER 0, mezcla SRC_ALPHA/ONE_MINUS_SRC_ALPHA.
+  `edge_lit` lo lee el firmware pero no lo usa al dibujar. Caras traseras fuera (frontal = CCW).
+- **Orden de dibujo.** El del fichero, salvo `zsort`: `back_to_front` / `front_to_back` ordenan por profundidad en la
+  dirección de la cámara, conservando el orden del fichero a igual profundidad.
+- **Transformaciones.** Matriz del actor = traslación · Rz · Ry · Rx · escala (primero X).
+- **Texturas.** Los niveles mip del propio GTF (sin generar); siempre WRAP con LINEAR_MIPMAP_NEAREST / LINEAR. El
+  firmware ignora los atributos `wrap_*` y `*_filter` del tema. Se decodifican texturas reordenadas (orden Z), el pitch
+  de las lineales, el remap de canales y los formatos de 16 bits; las `ext 0` son imágenes comprimidas.
+- **API de script.** Todo lo que el firmware ofrece a los scripts de los temas: los `set…` de `Actor` / `Camera` /
+  `Light` (con interpolación temporizada lineal o Bézier), peso/velocidad/tiempo de animación y `getAnimIndex`,
+  `IntervalTimer`, `OneShotTimer`, `Date`, `System` y lo que el firmware añade a `Math` (`dot`, `cross`, `normalize`,
+  `lerp`, `len`, `clamp`, `rand01`, `rand11`) con sus reglas de vectores float32.
+- **Vértices.** Cada atributo Edge dice a qué entrada RSX va; `vert0` lee posición (0), normal (2), color (3), UV (8)
+  y tangente (14). Sin color, vale (1, 1, 1, 1).
 
-- Tipos de textura distintos de 0 (color) y 1 (normales en espacio objeto): el firmware tiene ranuras para
-  normales en espacio tangente, especular, reflexión y rampa propia, pero falta la correspondencia tipo→ranura.
-- Efectos que no aparecen en Heavy Rain (`edge_lit`, `alpha_add`, `alpha_0`): estado de mezcla y valores de borde.
-- Rotación de actores (orden Euler asumido X→Y→Z) y color de vértice (semántica Edge 9).
-- Texturas RSX reordenadas (no-LN) en formatos sin comprimir: implementado, no probado con un tema real.
+Aún no vistos en un tema real: texturas `ext 0`, formatos de 16 bits y color de vértice (hechos a partir del código del
+firmware y de los datos Edge), y una escena que mezcle actores con distintos `zsort` (cada grupo se ordena como se midió
+y el resto conserva su puesto).
 
 ## Licencia
 

@@ -347,12 +347,87 @@
     };
     g.Actor = actorCtor; g.Camera = cameraCtor; g.Light = lightCtor; g.System = system;
     g.IntervalTimer = IntervalTimer; g.OneShotTimer = OneShotTimer; g.Array = ArrayCtor; g.Date = DateCtor;
-    g.Object = ObjectCtor; g.Math = Math; g.writeln = function () { if (rt.log) rt.log(Array.prototype.join.call(arguments, ' ')); };
+    g.Object = ObjectCtor; g.Math = psjsMath(); g.writeln = function () { if (rt.log) rt.log(Array.prototype.join.call(arguments, ' ')); };
     g.print = g.writeln;
     g.INTERPOLATION_LINEAR = INTERP_LINEAR; g.INTERPOLATION_BEZIER = INTERP_BEZIER;
     g.parseInt = parseInt; g.parseFloat = parseFloat; g.isNaN = isNaN; g.String = String; g.Number = Number;
     g.undefined = undefined;
     return { globals: g, system: system, IntervalTimer: IntervalTimer, OneShotTimer: OneShotTimer, log: rt.log };
+  }
+
+  // The firmware's Math: the standard object plus vector helpers. Vectors are float32 with 2-4 components; a
+  // component that is NaN or infinite makes the result a vector of NaN (or undefined for dot/len), and arguments
+  // of the wrong kind give undefined.
+  function psjsMath() {
+    var M = {}, f32 = Math.fround;
+    Object.getOwnPropertyNames(Math).forEach(function (k) { M[k] = Math[k]; });
+    function finite(v) { for (var i = 0; i < v.length; i++) if (!isFinite(v[i])) return false; return true; }
+    function nanVec(n) { var o = []; for (var i = 0; i < n; i++) o.push(NaN); return new Vec(o); }
+    function pad4(v) { var o = v.slice(0, 4); while (o.length < 4) o.push(0); return o; }
+    M.dot = function (a, b) {
+      if (!isVec(a) || !isVec(b) || !finite(a.v) || !finite(b.v)) return undefined;
+      var x = pad4(a.v), y = pad4(b.v), s = 0;
+      for (var i = 0; i < 4; i++) s = f32(f32(x[i] * y[i]) + s);
+      return s;
+    };
+    M.cross = function (a, b) {
+      if (!isVec(a) || !isVec(b)) return undefined;
+      var n = Math.min(a.v.length, b.v.length);
+      if (n === 4) return nanVec(4);
+      if (n < 2 || n > 4) return undefined;
+      if (!finite(a.v) || !finite(b.v)) return nanVec(3);
+      var x = pad4(a.v), y = pad4(b.v);
+      return new Vec([f32(f32(x[1] * y[2]) - f32(x[2] * y[1])), f32(f32(x[2] * y[0]) - f32(x[0] * y[2])),
+        f32(f32(x[0] * y[1]) - f32(x[1] * y[0]))]);
+    };
+    M.normalize = function (a) {
+      if (!isVec(a)) return undefined;
+      var n = a.v.length;
+      if (n < 2 || n > 4) return undefined;
+      var nonzero = a.v.some(function (c) { return c !== 0; });
+      if (!finite(a.v) || !nonzero) return nanVec(n);
+      var s = 0; a.v.forEach(function (c) { s = f32(f32(c * c) + s); });
+      var l = f32(Math.sqrt(s));
+      return new Vec(a.v.map(function (c) { return f32(c / l); }));
+    };
+    M.lerp = function (a, b, t) {
+      if (arguments.length < 3 || !isVec(a) || !isVec(b)) return undefined;
+      var n = Math.min(a.v.length, b.v.length);
+      if (n < 2 || n > 4) return undefined;
+      if (!finite(a.v) || !finite(b.v)) return nanVec(n);
+      var u = f32(+t), x = pad4(a.v), y = pad4(b.v), o = [];
+      for (var i = 0; i < n; i++) o.push(f32(f32(f32(1 - u) * x[i]) + f32(u * y[i])));
+      return new Vec(o);
+    };
+    // rand() * 2^-30 per component (the C library's rand() gives 30 random bits)
+    function r30() { return f32(f32(Math.floor(Math.random() * 1073741824)) * f32(9.3132257e-10)); }
+    M.rand01 = function () { return new Vec([r30(), r30(), r30(), r30()]); };
+    M.rand11 = function () { return new Vec([0, 0, 0, 0].map(function () { var r = r30(); return f32(f32(r + r) - 1); })); };
+    M.len = function (a) {
+      if (arguments.length < 1) return undefined;
+      if (isVec(a)) {
+        if (a.v.some(function (c) { return c !== c; })) return undefined;
+        if (!finite(a.v)) return Infinity;
+        var s = 0; a.v.forEach(function (c) { s = f32(f32(c * c) + s); });
+        return f32(Math.sqrt(s));
+      }
+      return typeof a === 'number' ? Math.abs(a) : undefined;
+    };
+    function clamp1(x, lo, hi) {
+      if (x !== x || lo !== lo || hi !== hi || lo > hi) return NaN;
+      return Math.min(Math.max(x, lo), hi);
+    }
+    M.clamp = function (x, lo, hi) {
+      if (arguments.length < 3) return undefined;
+      if (isVec(x) && isVec(lo) && isVec(hi)) {
+        var n = Math.min(x.v.length, lo.v.length, hi.v.length), o = [];
+        for (var i = 0; i < n; i++) o.push(f32(clamp1(x.v[i], lo.v[i], hi.v[i])));
+        return new Vec(o);
+      }
+      if (typeof x === 'number' && typeof lo === 'number' && typeof hi === 'number') return clamp1(x, lo, hi);
+      return undefined;
+    };
+    return M;
   }
 
   function attachMethods(obj, kind) {
@@ -383,6 +458,12 @@
       var obj = new SceneObject('actor', st);
       obj.__anim = { weight: a.anim_weight.slice(), speed: a.anim_speed.slice(), time: a.anim_time.slice() };
       attachMethods(obj, 'actor');
+      // index of the named animation in the actor's model, undefined if it has none by that name
+      var anims = (scene.models[a.model] && scene.models[a.model].anims) || [];
+      obj.getAnimIndex = function (name) {
+        for (var k = 0; k < anims.length; k++) if (anims[k].id === String(name)) return k;
+        return undefined;
+      };
       var rec = { def: a, obj: obj, state: st };
       self.actors.push(rec); self.actorsById[a.id] = rec;
     });
@@ -412,6 +493,7 @@
     var obj = new SceneObject('actor', st);
     obj.__anim = { weight: [0, 0, 0, 0, 0, 0, 0, 0], speed: [1, 1, 1, 1, 1, 1, 1, 1], time: [0, 0, 0, 0, 0, 0, 0, 0] };
     attachMethods(obj, 'actor');
+    obj.getAnimIndex = function () { return undefined; };
     var rec = { def: { id: id }, obj: obj, state: st, dummy: true };
     this.actorsById[id] = rec; return rec;
   };

@@ -6,6 +6,7 @@ scene.json, meshes.bin, PNG textures, preview.jpg and project.json.
 """
 import argparse
 import base64
+import io
 import json
 import os
 import shutil
@@ -14,8 +15,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ps3theme.cxml import Container, raf_from_anim_blob
-from ps3theme.images import gtf_to_image, gim_to_image
-from ps3theme.edge import read_edge, SEM_POSITION, SEM_NORMAL, SEM_UV0
+from ps3theme.images import gtf_levels, gim_to_image
+from ps3theme.edge import read_edge
 from ps3theme.anim import Animation, Skeleton, read_invbind
 from ps3theme.vsmx import read_vsmx, disassemble
 from ps3theme.rsxfp import translate as translate_fp
@@ -41,14 +42,18 @@ def firmware_shaders(dev_flash):
     shaders = {}
     for f in qrc.root.find_all("file"):
         name = f.get("id") or ""
-        if not name.startswith("lib/raf/_gen_ubber1_") or not name.endswith(".fpo"):
+        if name.startswith("lib/raf/_gen_ubber1_") and name.endswith(".fpo"):
+            key = name[len("lib/raf/_gen_ubber1_"):-4]
+        elif name == "lib/raf/sce01.fpo":
+            key = "sce01"     # program of effects named "sce01"
+        else:
             continue
         attr = [a for a in f.attrs.values() if a.type == 6][0]
         raw = qrc.file_bytes(attr)
         if raw[:2] == b"\x78\xda":
             raw = zlib.decompress(raw)
-        shaders[name[len("lib/raf/_gen_ubber1_"):-4]] = translate_fp(raw)
-    if len(shaders) != 16:
+        shaders[key] = translate_fp(raw)
+    if len(shaders) != 17:
         raise ConvertError(tr("err_variants", n=len(shaders)))
     return shaders
 
@@ -133,12 +138,19 @@ def build(p3t_path, out_dir, title=None, dev_flash=None, log=print):
     log(tr("log_textures"))
     for t in raf.root.find_all("texture"):
         tid = t.get("id")
-        img = gtf_to_image(files[t.get("fileref")])
-        fn = "textures/%s.png" % os.path.splitext(t.get("fileref"))[0]
-        img.save(os.path.join(out_dir, fn))
+        data = files[t.get("fileref")]
+        # ext 1 = GTF (RSX texture with its own mip levels); ext 0 = compressed image the firmware decodes on load
+        levels = gtf_levels(data) if t.get("ext", 1) == 1 else [Image.open(io.BytesIO(data)).convert("RGBA")]
+        stem = "textures/%s" % os.path.splitext(t.get("fileref"))[0]
+        names = []
+        for lv, img in enumerate(levels):
+            fn = stem + (".png" if lv == 0 else "_mip%d.png" % lv)
+            img.save(os.path.join(out_dir, fn))
+            names.append(fn)
         a = node_attrs(t)
-        a["file"] = fn
-        a["width"], a["height"] = img.size
+        a["file"] = names[0]
+        a["mips"] = names
+        a["width"], a["height"] = levels[0].size
         out["textures"][tid] = a
 
     out["textures"].update(default_textures(out_dir))
@@ -164,20 +176,20 @@ def build(p3t_path, out_dir, title=None, dev_flash=None, log=print):
         md["joints"] = nj
         for g in segs:
             V = g.vertex_count
-            pos = [c for v in g.attrs[SEM_POSITION] for c in v[:3]]
-            part = {"vertices": V, "indices": len(g.indices), "pos": blob.add("f", pos)}
-            if SEM_NORMAL in g.attrs:
-                part["nrm"] = blob.add("f", [c for v in g.attrs[SEM_NORMAL] for c in v[:3]])
-            if 3 in g.attrs:   # tangent
-                part["tangent"] = blob.add("f", [c for v in g.attrs[3] for c in v[:3]])
-            if 9 in g.attrs:
-                log(tr("warn_sem9", model=mid))
-            part["uv"] = []
-            for k in range(8):
-                sem = SEM_UV0 + k if k < 4 else None
-                if sem is None or sem not in g.attrs:
-                    continue
-                part["uv"].append(blob.add("f", [c for v in g.attrs[sem] for c in v[:2]]))
+            # attributes are taken by the RSX input they are fed to, which is what the firmware's vertex program reads:
+            # POS 0, NORMAL 2, COLOR0 3, TEX0 8 (the UV), TEX6 14 (the tangent); missing components read as (0,0,0,1)
+            sl = g.slots
+
+            def comps(vals, n):
+                return [c for v in vals for c in (tuple(v[:n]) + (0.0, 0.0, 0.0, 1.0)[len(v[:n]):n])]
+            part = {"vertices": V, "indices": len(g.indices), "pos": blob.add("f", comps(sl[0], 3))}
+            if 2 in sl:
+                part["nrm"] = blob.add("f", comps(sl[2], 3))
+            if 3 in sl:
+                part["color"] = blob.add("f", comps(sl[3], 4))
+            if 14 in sl:
+                part["tangent"] = blob.add("f", comps(sl[14], 3))
+            part["uv"] = [blob.add("f", comps(sl[8], 2))] if 8 in sl else []   # only TEX0 is read
             part["idx"] = blob.add("I", g.indices)
             if g.joints is not None and nj:
                 part["joints"] = blob.add("f", [float(c) for v in g.joints for c in v])

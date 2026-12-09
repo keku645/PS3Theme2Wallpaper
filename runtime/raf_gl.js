@@ -36,7 +36,10 @@
       'const vec4 vCol1=vec4(0.0), vFog=vec4(0.0), vTex1=vec4(0.0), vTex2=vec4(0.0), vTex7=vec4(0.0), vTex8=vec4(0.0), vTex9=vec4(0.0);\n';
     for (var u = 0; u < 4; u++) s += 'uniform sampler2D uTex' + u + ';\n';
     Object.keys(sh.uniforms).forEach(function (k) { s += 'uniform vec4 ' + k + '[' + Math.max(4, sh.uniforms[k]) + '];\n'; });
-    return s + 'void main(){\n' + sh.body + '}\n';
+    // alpha test (x = enabled, y = reference): the RSX compares the 8-bit fragment alpha with GREATER
+    s += 'uniform vec2 uAlphaTest;\n';
+    return s + 'void main(){\n' + sh.body +
+      ' if (uAlphaTest.x > 0.5 && !(floor(clamp(o.a, 0.0, 1.0) * 255.0 + 0.5) > uAlphaTest.y * 255.0)) discard;\n}\n';
   }
 
   function compile(gl, type, src) {
@@ -59,19 +62,22 @@
     this.vs = compile(gl, gl.VERTEX_SHADER, vsSource());
     this.programs = {};
     var self = this;
-    // textures
+    // textures: the mip levels stored in the theme (no generated ones). Measured in RSX captures: the firmware ignores
+    // the theme's wrap_* and *_filter attributes (0, 2 and 3 gave the same state as 1/0): theme textures always use
+    // WRAP and min LINEAR_MIPMAP_NEAREST / mag LINEAR; its default ramp CLAMP_TO_EDGE + LINEAR, its default white
+    // texture WRAP + NEAREST.
     this.tex = {};
     Object.keys(scene.textures).forEach(function (id) {
+      var levels = images[id].length ? images[id] : [images[id]];
       var t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, images[id]);
-      var td = scene.textures[id];
-      var mip = td.type !== -1;
-      if (mip) gl.generateMipmap(gl.TEXTURE_2D);
-      var ws = td.wrap_s === 0 ? gl.CLAMP_TO_EDGE : gl.REPEAT;
-      var wt = td.wrap_t === 0 ? gl.CLAMP_TO_EDGE : gl.REPEAT;
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, ws); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wt);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mip ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      levels.forEach(function (im, lv) { gl.texImage2D(gl.TEXTURE_2D, lv, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, im); });
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, levels.length - 1);
+      var wrap = id === '__default_warp' ? gl.CLAMP_TO_EDGE : gl.REPEAT;
+      var minF = id === '__default_spec' ? gl.NEAREST : levels.length > 1 ? gl.LINEAR_MIPMAP_NEAREST : gl.LINEAR;
+      var magF = id === '__default_spec' ? gl.NEAREST : gl.LINEAR;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, minF);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, magF);
       self.tex[id] = t;
     });
     // meshes
@@ -95,24 +101,61 @@
         return { vao: vao, count: pt.indices, skinned: pt.joints !== undefined, hasColor: hasColor };
       });
     });
-    // materials: shader variant (bit1 = object-space normal map, bit8 = lighting)
+    // materials, as the firmware builds them: each texture goes to the slot given by its type (0 ColorMap,
+    // 1 NormalMap, 2 SpecularMap, 3 second NormalMap, 4 ReflectionMap, 5 DiffuseWarp; at most 4 textures, a later
+    // one of the same type replaces the earlier one); the program comes from the effect name and the filled slots.
     this.mats = {};
     Object.keys(scene.materials).forEach(function (id) {
-      var m = scene.materials[id], eff = m.effect || '';
-      var byType = {};
-      m.textures.forEach(function (t) { var ty = scene.textures[t] ? scene.textures[t].type : 0; if (!(ty in byType)) byType[ty] = t; });
-      var lit = /lighting|edge_lit/.test(eff);
-      var normalMap = lit && byType[1] !== undefined;
-      var variant = (normalMap ? '1' : '0') + '00' + (lit ? '1' : '0');
-      var unknown = m.textures.filter(function (t) { var ty = scene.textures[t] && scene.textures[t].type; return ty !== 0 && ty !== 1; });
-      if (unknown.length && runtime.log) runtime.log('warning: material ' + id + ' has textures of an unsupported type: ' + unknown.join(','));
+      var m = scene.materials[id], fx = parseEffect(m.effect);
+      var slot = [];
+      m.textures.slice(0, 4).forEach(function (t) {
+        var ty = scene.textures[t] ? scene.textures[t].type : 0;
+        if (ty >= 0 && ty < 6) slot[ty] = t;
+        else if (runtime.log) runtime.log('warning: material ' + id + ' texture ' + t + ' has type ' + ty + ' (no slot)');
+      });
+      var variant;
+      if (fx.program === 'pure_texture') variant = '0000';
+      else if (fx.program === 'sce01') variant = 'sce01';
+      else {
+        var idx = slot[1] !== undefined ? 1 : 0;
+        if (slot[3] !== undefined) idx = 3;
+        if (slot[4] !== undefined) idx |= 4;
+        idx |= 8;   // the material's lighting flag is always set
+        variant = [1, 2, 4, 8].map(function (b) { return idx & b ? '1' : '0'; }).join('');
+      }
       self.mats[id] = {
-        variant: variant, depth0: eff.indexOf('depth_0') >= 0,
-        maps: { _ColorMap: byType[0] !== undefined ? byType[0] : m.textures[0], _NormalMap: byType[1],
-          _SpecularMap: '__default_spec', _DiffuseWarp: '__default_warp' }
+        variant: variant, fx: fx,
+        maps: {
+          _ColorMap: slot[0] !== undefined ? slot[0] : '__default_spec',
+          _NormalMap: slot[3] !== undefined ? slot[3] : slot[1],
+          _SpecularMap: slot[2] !== undefined ? slot[2] : '__default_spec',
+          _ReflectionMap: slot[4],
+          _DiffuseWarp: slot[5] !== undefined ? slot[5] : '__default_warp'
+        }
       };
     });
   }
+
+  // Effect name -> render state, the same substring tests and order as the firmware's parser. Defaults:
+  // program pure_texture, depth test LEQUAL with writes, alpha test GREATER 0, blend SRC_ALPHA/ONE_MINUS_SRC_ALPHA.
+  // "edge_lit" is parsed by the firmware but its renderer never reads it.
+  var GL_ALWAYS = 0x0207, GL_LEQUAL = 0x0203, GL_GREATER = 0x0204, GL_ONE = 1, GL_SRC_A = 0x0302, GL_1_SRC_A = 0x0303;
+  function parseEffect(name) {
+    var e = String(name || '').toLowerCase(), has = function (s) { return e.indexOf(s) >= 0; };
+    var fx = { program: 'pure_texture', edgeLit: false, depthTest: true, depthFunc: GL_LEQUAL, depthWrite: true,
+      alphaTest: true, alphaFunc: GL_GREATER, alphaRef: 0, blend: true, src: GL_SRC_A, dst: GL_1_SRC_A };
+    if (has('pure_texture')) fx.program = 'pure_texture';
+    if (has('basic_lighting')) fx.program = 'basic_lighting';
+    if (has('sce01')) fx.program = 'sce01';
+    if (has('edge_lit')) fx.edgeLit = true;
+    if (has('alpha_0')) { fx.blend = false; fx.alphaTest = false; }
+    if (has('alpha_1')) { fx.alphaFunc = GL_GREATER; fx.alphaRef = 0; fx.blend = true; fx.src = GL_SRC_A; fx.dst = GL_1_SRC_A; fx.alphaTest = true; }
+    if (has('alpha_add')) { fx.alphaFunc = GL_GREATER; fx.alphaRef = 0; fx.blend = true; fx.src = GL_ONE; fx.dst = GL_ONE; fx.alphaTest = true; }
+    if (has('depth_0')) { fx.depthWrite = false; fx.depthFunc = GL_ALWAYS; fx.depthTest = false; }
+    if (has('depth_1')) { fx.depthWrite = true; fx.depthFunc = GL_LEQUAL; fx.depthTest = true; }
+    return fx;
+  }
+  RAF.parseEffect = parseEffect;
 
   Renderer.prototype.program = function (variant) {
     if (this.programs[variant]) return this.programs[variant];
@@ -123,7 +166,7 @@
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
     var U = {};
     ['uModel', 'uViewProj', 'uBones', 'uSkin', 'uUVTransform', 'uEye', 'uMaterial', 'uLightingMisc', 'uSpotLight',
-      'uModelInverseTranspose', 'uTex0', 'uTex1', 'uTex2', 'uTex3'].forEach(function (n) { U[n] = gl.getUniformLocation(p, n); });
+      'uModelInverseTranspose', 'uTex0', 'uTex1', 'uTex2', 'uTex3', 'uAlphaTest'].forEach(function (n) { U[n] = gl.getUniformLocation(p, n); });
     return (this.programs[variant] = { prog: p, U: U, samplers: sh.samplers });
   };
 
@@ -144,6 +187,30 @@
     // inverse (rows) -> transpose: row k of the transpose = column k of the inverse
     return [[inv[0], inv[3], inv[6], 0], [inv[1], inv[4], inv[7], 0], [inv[2], inv[5], inv[8], 0]];
   }
+
+  // Draw order. Measured in RSX captures: with zsort unset/"unspecified" actors are drawn in file order;
+  // "back_to_front" / "front_to_back" sort by depth along the camera direction (farthest / nearest first), and
+  // actors at the same depth keep their file order (a stable sort). Actors without zsort keep their place.
+  function zsortMode(z) {
+    z = String(z || '').toLowerCase();
+    return z === 'back_to_front' ? 1 : z === 'front_to_back' ? 2 : 0;
+  }
+  Renderer.prototype.drawOrder = function (cam) {
+    var acts = this.rt.actors, out = acts.slice(), eye = cam.position, d = cam.direction;
+    var len = Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) || 1;
+    [1, 2].forEach(function (mode) {
+      var slots = [], list = [];
+      acts.forEach(function (a, i) {
+        if (zsortMode(a.def.zsort) !== mode) return;
+        var p = a.state.position;
+        slots.push(i);
+        list.push({ a: a, i: i, z: ((p[0] - eye[0]) * d[0] + (p[1] - eye[1]) * d[1] + (p[2] - eye[2]) * d[2]) / len });
+      });
+      list.sort(function (x, y) { return (mode === 1 ? y.z - x.z : x.z - y.z) || x.i - y.i; });
+      slots.forEach(function (s, k) { out[s] = list[k].a; });
+    });
+    return out;
+  };
 
   Renderer.prototype.draw = function () {
     var gl = this.gl, rt = this.rt, scene = this.scene, self = this;
@@ -168,17 +235,19 @@
       sl.push(lp[k], la[k], lp[k] + ld[k], 1);
     }
     lm.push(0, 0, 0, 1); sl.push(0, 0, 0, 1);
-    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); gl.frontFace(gl.CCW);
-    rt.actors.forEach(function (a) {
+    self.drawOrder(cam).forEach(function (a) {
       var st = a.state;
       if (!st.enable || a.dummy) return;
       var parts = self.models[a.def.model]; if (!parts) return;
       var mat = self.mats[a.def.material]; if (!mat) return;
       var P = self.program(mat.variant), U = P.U;
       gl.useProgram(P.prog);
-      if (mat.depth0) { gl.disable(gl.DEPTH_TEST); gl.depthMask(false); }
-      else { gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); }
+      var fx = mat.fx;
+      if (fx.depthTest) { gl.enable(gl.DEPTH_TEST); gl.depthFunc(fx.depthFunc); } else gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(fx.depthWrite);
+      if (fx.blend) { gl.enable(gl.BLEND); gl.blendFuncSeparate(fx.src, fx.dst, fx.src, fx.dst); } else gl.disable(gl.BLEND);
+      gl.uniform2f(U.uAlphaTest, fx.alphaTest ? 1 : 0, fx.alphaRef);
       var model = M4.trs(st.position, st.rotation, st.scale);
       gl.uniformMatrix4fv(U.uViewProj, false, viewProj);
       gl.uniformMatrix4fv(U.uModel, false, new Float32Array(model));
