@@ -108,6 +108,8 @@ from RPCS3 with real and purpose-built test themes running in the XMB:
 - **Draw order.** Actors without `zsort` first, in file order; then `front_to_back` ones (nearest first); then
   `back_to_front` ones (farthest first). Depth is taken along the camera direction; equal depths keep file order.
 - **Transforms.** Actor matrix = translation · Rz · Ry · Rx · scale (X applied first).
+- **Camera.** `type` 0 is a perspective camera (`yfov` = vertical angle); `type` 1 is orthographic, with `ymag` = the
+  full height of the view. Both are 16:9, with `znear`/`zfar` mapped to −1…1.
 - **Textures.** The GTF's own mip levels (no generated ones); always WRAP with LINEAR_MIPMAP_NEAREST / LINEAR. The
   theme's `wrap_*` and `*_filter` attributes are ignored by the firmware. Swizzled (Z-order) textures, the pitch of
   linear ones and the component remap are decoded. The firmware only accepts B8, A8R8G8B8 and DXT1/3/5 GTF textures;
@@ -138,6 +140,7 @@ from RPCS3 with real and purpose-built test themes running in the XMB:
 - Heavy Rain™ Dynamic Theme (Alley)
 - Heavy Rain™ Crime Scene dynamic theme (rain, clouds, splashes, police lights, skinned characters, specular map)
 - The Last of Us™ dynamic themes (the house and the city)
+- Assassin's Creed® Revelations dynamic theme (orthographic camera)
 
 The features no real theme uses (JPEG textures, mixed `zsort` groups, rejected formats, the texture memory limit) were
 checked with test themes built for the purpose, captured with the console's firmware running in RPCS3. If a theme doesn't look right,

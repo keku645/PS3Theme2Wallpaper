@@ -215,9 +215,19 @@
     gl.clearColor(0, 0, 0, 1); gl.depthMask(true); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     var cam = rt.camera.state;
     var aspect = this.canvas.width / this.canvas.height, authored = 16 / 9;
-    var yfov = cam.yfov;
-    if (aspect > authored) yfov = 2 * Math.atan(Math.tan(cam.yfov / 2) * authored / aspect);
-    var viewProj = new Float32Array(M4.mul(M4.perspective(yfov, aspect, cam.znear, cam.zfar), M4.lookDir(cam.position, cam.direction, cam.up)));
+    var proj;
+    if (cam.type === 1) {
+      // orthographic camera (type 1): ymag is the full height of the view volume, the width follows the 16:9 aspect
+      // and znear/zfar map to -1..1 as in the perspective case. Matches an RSX capture to float32 precision.
+      var halfH = cam.ymag / 2;
+      if (aspect > authored) halfH = halfH * authored / aspect;
+      proj = M4.orthographic(halfH, aspect, cam.znear, cam.zfar);
+    } else {
+      var yfov = cam.yfov;
+      if (aspect > authored) yfov = 2 * Math.atan(Math.tan(cam.yfov / 2) * authored / aspect);
+      proj = M4.perspective(yfov, aspect, cam.znear, cam.zfar);
+    }
+    var viewProj = new Float32Array(M4.mul(proj, M4.lookDir(cam.position, cam.direction, cam.up)));
     // lights: type 2 adds to the ambient; the first one of another type is the main light
     var amb = [0, 0, 0], main = null;
     rt.lights.forEach(function (l) {

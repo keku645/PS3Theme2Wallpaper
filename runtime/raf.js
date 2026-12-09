@@ -469,7 +469,7 @@
     });
     var c = scene.camera;
     var cst = { position: c.position.slice(), direction: c.direction.slice(), up: (c.up || [0, 1, 0]).slice(),
-      yfov: c.yfov, ymag: c.ymag || 0, aspect: 16 / 9, znear: c.znear || 0.01, zfar: c.zfar || 1000 };
+      type: c.type | 0, yfov: c.yfov, ymag: c.ymag || 0, aspect: 16 / 9, znear: c.znear || 0.01, zfar: c.zfar || 1000 };
     this.camera = { obj: new SceneObject('camera', cst), state: cst };
     attachMethods(this.camera.obj, 'camera');
     this.lights = []; this.lightsById = {};
@@ -547,6 +547,10 @@
     perspective: function (fovy, aspect, n, f) {
       var t = 1 / Math.tan(fovy / 2);
       return [t / aspect, 0, 0, 0, 0, t, 0, 0, 0, 0, (f + n) / (n - f), -1, 0, 0, 2 * f * n / (n - f), 0];
+    },
+    orthographic: function (halfH, aspect, n, f) {
+      var sy = 1 / halfH, sx = sy / aspect;
+      return [sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, 2 / (n - f), 0, 0, 0, (f + n) / (n - f), 1];
     },
     lookDir: function (eye, dir, up) {
       var fl = Math.hypot(dir[0], dir[1], dir[2]) || 1;

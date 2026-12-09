@@ -110,6 +110,8 @@ con temas de prueba hechos a propósito:
   cercano primero); luego los `back_to_front` (el más lejano primero). La profundidad se toma en la dirección de la
   cámara; a igual profundidad se conserva el orden del fichero.
 - **Transformaciones.** Matriz del actor = traslación · Rz · Ry · Rx · escala (primero X).
+- **Cámara.** `type` 0 es una cámara en perspectiva (`yfov` = ángulo vertical); `type` 1 es ortográfica, con `ymag` =
+  el alto total de la vista. Las dos son 16:9, con `znear`/`zfar` llevados a −1…1.
 - **Texturas.** Los niveles mip del propio GTF (sin generar); siempre WRAP con LINEAR_MIPMAP_NEAREST / LINEAR. El
   firmware ignora los atributos `wrap_*` y `*_filter` del tema. Se decodifican texturas reordenadas (orden Z), el pitch
   de las lineales y el remap de canales. El firmware solo acepta texturas GTF B8, A8R8G8B8 y DXT1/3/5; cualquier otro
